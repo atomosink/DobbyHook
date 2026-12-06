@@ -1,0 +1,24 @@
+# Local backups and build output
+_backup/
+tests/
+build/
+build-*/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+*.o
+*.a
+*.so
+
+# Local configuration and credentials
+.claude/
+.env
+.env.*
+*.pem
+*.key
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store

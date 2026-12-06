@@ -1,0 +1,12 @@
+{
+  global:
+    # Public C API surface (dobby.h)
+    Dobby*;
+    dobby_enable_near_branch_trampoline;
+    dobby_disable_near_branch_trampoline;
+
+  local:
+    # Hide everything else: bundled xDL internals, Dobby-internal
+    # implementation symbols (relocation, trampolines, memory allocator...).
+    *;
+};
