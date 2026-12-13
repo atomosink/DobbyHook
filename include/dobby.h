@@ -9,7 +9,11 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 
-// ---- opaque API types -----------------------------------------------------
+// ---- basic types ----------------------------------------------------------
+
+typedef uintptr_t addr_t;
+typedef uint32_t addr32_t;
+typedef uint64_t addr64_t;
 
 // opaque generic function pointer; cast to/from the real function type at the call site
 typedef void *dobby_func_ptr_t;
@@ -19,6 +23,8 @@ typedef void *dobby_func_ptr_t;
 // whole entry is fully restored (DobbyDestroy to the end); stale handles are
 // validated via an internal registry and safely rejected with -1.
 typedef void *dobby_hook_handle_t;
+
+#define ARM64_TMP_REG_NDX_0 17
 
 // ---- fine-grained error codes ---------------------------------------------
 // APIs return 0 on success and a negative error code on failure. Codes are
@@ -75,17 +81,12 @@ int DobbyIsHooked(void *address);
 int DobbyHookCount(void);
 
 // ---- hook operation audit record -----------------------------------------
-// Every DobbyHook/DobbyHookEx/DobbyUnhook/DobbyDestroy/DobbyInstrument call
-// against a valid address appends one record (success or failure) to an
-// internal log. Records are retained even after the hook is fully restored,
-// so the history of "who hooked this, how, and when" survives the entry.
-//
-// Record fields: operation type, target address, replace/origin function,
-// associated handle, result code, timestamp (monotonic microseconds),
-// thread id, and the owning module/symbol names resolved from the address.
-//
-// Thread safety: recording and querying are mutually serialized with each
-// other and with hook mutations; records never alias an entry that was freed.
+// The log retains the last 512 events across all addresses, even after entry
+// removal. Recording is best effort. Early failures may leave no record and
+// removing the last layer by handle may produce both destroy and unhook events.
+// Queries snapshot the log under its own lock. Pointers and handles are
+// historical values and may be stale. Module and symbol names are resolved
+// at query time and may be empty.
 typedef enum {
   kDobbyOpHook = 1,        // first inline hook on the address
   kDobbyOpChainHook,       // chained hook stacked on an already-hooked address
@@ -109,8 +110,8 @@ typedef struct {
 
 // Query the operation history of one address, oldest first. `records` receives
 // up to *count entries and *count is updated with the number written. Returns 0
-// on success (possibly 0 records), -1 on invalid arguments. Records of an
-// address that was fully restored remain visible here.
+// on success, -1 on invalid arguments. With zero capacity, records may be
+// NULL and *count stays zero. This does not report the total available.
 int DobbyQueryOperations(void *address, dobby_operation_record_t *records, uint32_t *count);
 
 // Current live state of one address: whether it owns an intercept entry, the
@@ -192,6 +193,7 @@ int DobbyInstrument(void *address, dobby_instrument_callback_t pre_handler);
 int DobbyInstrumentEx(void *address, dobby_instrument_callback_t pre_handler, dobby_instrument_callback_t post_handler);
 
 // ---- symbol resolver ------------------------------------------------------
+// DobbySymbolResolver and DobbyXdl* require Plugin.SymbolResolver.
 void *DobbySymbolResolver(const char *image_name, const char *symbol_name);
 
 // ---- xDL-backed low-level symbol APIs (DobbyXdl*) ----------------------
@@ -252,6 +254,7 @@ int DobbyXdlDlinfo(void *handle, int request, void *info);
 // non-NULL recovery handle. Keep it and retry Unhook after resolving the cause.
 // Without handle, residual recovery state stays internal and has no public
 // retry token. Once published, origin_func is not cleared on failure.
+// DobbyGot* functions require Plugin.GotHook.
 int DobbyGotHook(const char *module, const char *symbol, dobby_func_ptr_t replace_func, dobby_func_ptr_t *origin_func, void **handle);
 // Restores only slots still owned by this task. Third-party changes are kept
 // and reported as conflicts. Restore stacked hooks in reverse installation
@@ -271,8 +274,12 @@ int DobbyGotRefresh();
 
 // ---- trampoline control ---------------------------------------------------
 // use near branch (b xxx) instead of absolute indirect jump
+// Both controls require NearBranch.
 void dobby_enable_near_branch_trampoline();
 void dobby_disable_near_branch_trampoline();
+
+// ---- version --------------------------------------------------------------
+const char *DobbyGetVersion(void);
 
 // ---- C convenience macro (original upstream) ------------------------------
 #define install_hook_name(func_name, return_type, param_list...)                                                       \

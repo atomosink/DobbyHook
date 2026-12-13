@@ -22,34 +22,10 @@ option(FullFloatingPointRegisterPack "Save and pack all floating-point registers
 option(Plugin.SymbolResolver "Enable symbol resolver" ON)
 option(Plugin.GotHook "Enable GOT/PLT hook" ON)
 
-option(DOBBY_BUILD_EXAMPLE "Build example" OFF)
-
-option(DOBBY_BUILD_TEST "Build test" OFF)
-
 if ((NOT DEFINED CMAKE_BUILD_TYPE) OR (CMAKE_BUILD_TYPE STREQUAL "Debug"))
   set(DOBBY_DEBUG ON)
 endif ()
 
-
-set(compile_definitions "")
-
-# for arm64, allow access q8 - q31
-if (FullFloatingPointRegisterPack)
-  set(compile_definitions "${compile_definitions} -DFULL_FLOATING_POINT_REGISTER_PACK")
-endif ()
-
-if (DOBBY_DEBUG)
-  set(compile_definitions "${compile_definitions} -DDOBBY_DEBUG")
-else ()
-  set(compile_definitions "${compile_definitions} -DPLOG_DISABLE_LOGGING")
-endif ()
-
-if (NearBranch)
-  set(compile_definitions "${compile_definitions} -DDOBBY_NEAR_BRANCH")
-endif ()
-
-if (CMAKE_GENERATOR STREQUAL Xcode)
-endif ()
 
 include(cmake/compiler_and_linker.cmake)
 
@@ -59,8 +35,6 @@ message(STATUS "[Dobby] NearBranch: ${NearBranch}")
 message(STATUS "[Dobby] FullFloatingPointRegisterPack: ${FullFloatingPointRegisterPack}")
 message(STATUS "[Dobby] Plugin.SymbolResolver: ${Plugin.SymbolResolver}")
 message(STATUS "[Dobby] Plugin.GotHook: ${Plugin.GotHook}")
-message(STATUS "[Dobby] DOBBY_BUILD_EXAMPLE: ${DOBBY_BUILD_EXAMPLE}")
-message(STATUS "[Dobby] DOBBY_BUILD_TEST: ${DOBBY_BUILD_TEST}")
 
 # ---
 
@@ -81,7 +55,6 @@ include_directories(
 
 # ---
 
-set(DOBBY_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(dobby.SOURCE_FILE_LIST ${dobby.SOURCE_FILE_LIST}
   # assembler
   source/core/assembler/assembler.cc
@@ -94,6 +67,8 @@ set(dobby.SOURCE_FILE_LIST ${dobby.SOURCE_FILE_LIST}
   source/MemoryAllocator/CodeBuffer/CodeBufferBase.cc
   source/MemoryAllocator/AssemblyCodeBuilder.cc
   source/MemoryAllocator/MemoryAllocator.cc
+  # Core users also require this allocator when the optional plugin is off.
+  source/MemoryAllocator/NearMemoryAllocator.cc
 
   # instruction relocation
   source/InstructionRelocation/arm64/InstructionRelocationARM64.cc
@@ -146,54 +121,44 @@ set(dobby.SOURCE_FILE_LIST ${dobby.SOURCE_FILE_LIST}
   source/Backend/UserMode/ExecMemory/clear-cache-tool-all.c
   )
 
-# ----- instrument -----
-
-# ---
-
+set(near_branch_exports "")
 if (NearBranch)
-  set(dobby.SOURCE_FILE_LIST ${dobby.SOURCE_FILE_LIST}
+  set_property(SOURCE source/dobby.cpp APPEND PROPERTY COMPILE_DEFINITIONS DOBBY_NEAR_BRANCH)
+  list(APPEND dobby.SOURCE_FILE_LIST
     source/InterceptRouting/RoutingPlugin/NearBranchTrampoline/near_trampoline_arm64.cc
-    source/InterceptRouting/RoutingPlugin/NearBranchTrampoline/NearBranchTrampoline.cc
-    source/MemoryAllocator/NearMemoryAllocator.cc)
+    source/InterceptRouting/RoutingPlugin/NearBranchTrampoline/NearBranchTrampoline.cc)
+  set(near_branch_exports "dobby_enable_near_branch_trampoline;
+    dobby_disable_near_branch_trampoline;")
 endif ()
+configure_file(cmake/dobby.map.txt dobby.map.txt @ONLY)
 
-# ---
+# Reuse PIC objects across both library formats and the standalone plugins.
+add_library(dobby_objects OBJECT ${dobby.SOURCE_FILE_LIST})
+set_target_properties(dobby_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_definitions(dobby_objects PRIVATE
+  $<$<BOOL:${FullFloatingPointRegisterPack}>:FULL_FLOATING_POINT_REGISTER_PACK>
+  $<IF:$<BOOL:${DOBBY_DEBUG}>,DOBBY_DEBUG,PLOG_DISABLE_LOGGING>
+)
 
-# ---
-
+set(dobby_object_files $<TARGET_OBJECTS:dobby_objects>)
 if (Plugin.SymbolResolver)
-  include_directories(source/plugin/SymbolResolver)
+  set_property(SOURCE source/OperationRecord/OperationRecord.cc APPEND PROPERTY
+    COMPILE_DEFINITIONS DOBBY_HAS_SYMBOL_RESOLVER)
   add_subdirectory(source/plugin/SymbolResolver)
-  get_target_property(symbol_resolver.SOURCE_FILE_LIST dobby_symbol_resolver SOURCES)
-  set(dobby.plugin.SOURCE_FILE_LIST ${dobby.plugin.SOURCE_FILE_LIST}
-    ${symbol_resolver.SOURCE_FILE_LIST}
-    )
+  list(APPEND dobby_object_files $<TARGET_OBJECTS:dobby_symbol_resolver_objects>)
 endif ()
-
 if (Plugin.GotHook)
-  include_directories(source/plugin/GotHook)
   add_subdirectory(source/plugin/GotHook)
-  get_target_property(got_hook.SOURCE_FILE_LIST dobby_got_hook SOURCES)
-  set(dobby.plugin.SOURCE_FILE_LIST ${dobby.plugin.SOURCE_FILE_LIST}
-    ${got_hook.SOURCE_FILE_LIST}
-    )
+  list(APPEND dobby_object_files $<TARGET_OBJECTS:dobby_got_hook_objects>)
 endif ()
-
-# ---
-
-set(dobby.HEADER_FILE_LIST
-  include/dobby.h
-  )
-
-# ---
 
 # add build version
 string(TIMESTAMP TODAY "%Y%m%d")
 set(VERSION_REVISION "-${TODAY}")
-if (EXISTS "${CMAKE_SOURCE_DIR}/.git")
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
   execute_process(
     COMMAND git rev-parse --short --verify HEAD
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     OUTPUT_VARIABLE VERSION_COMMIT_HASH
     OUTPUT_STRIP_TRAILING_WHITESPACE
   )
@@ -202,76 +167,32 @@ if (EXISTS "${CMAKE_SOURCE_DIR}/.git")
   endif ()
 endif ()
 set(DOBBY_BUILD_VERSION "Dobby${VERSION_REVISION}")
+set_property(SOURCE source/dobby.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  "DOBBY_BUILD_VERSION=\"${DOBBY_BUILD_VERSION}\"")
 message(STATUS "[Dobby] ${DOBBY_BUILD_VERSION}")
 
 # ---
 
-add_library(dobby SHARED
-  ${dobby.HEADER_FILE_LIST}
-  ${dobby.SOURCE_FILE_LIST}
-  ${dobby.plugin.SOURCE_FILE_LIST}
-  )
+add_library(dobby SHARED include/dobby.h ${dobby_object_files})
+add_library(dobby_static STATIC include/dobby.h ${dobby_object_files})
+set_target_properties(dobby_static PROPERTIES OUTPUT_NAME dobby)
 
-target_include_directories(dobby PUBLIC
-  include
-  )
-
-# ---
-
-add_library(dobby_static STATIC
-  ${dobby.HEADER_FILE_LIST}
-  ${dobby.SOURCE_FILE_LIST}
-  ${dobby.plugin.SOURCE_FILE_LIST}
-  )
-
-target_include_directories(dobby_static PUBLIC
-  include
-  )
-
-set_target_properties(dobby_static
-  PROPERTIES OUTPUT_NAME "dobby"
-  )
-
-# ---
+foreach (target IN ITEMS dobby dobby_static)
+  target_include_directories(${target} PUBLIC include)
+  target_compile_features(${target} INTERFACE cxx_std_17)
+  target_link_libraries(${target} PRIVATE log dl)
+endforeach ()
 
 # Shared library gets the version script (only the public API stays exported)
 # plus -Wl,-s in non-Debug builds so the shipped .so carries no .symtab
 # internals (xDL, Dobby-internal symbols) for tools like r2/nm. The static
 # lib keeps its full symbol table (archives need it for relocation).
-set(_dobby_link_flags "${linker_flags} -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/dobby.map.txt")
+set(_dobby_link_flags "${linker_flags} -Wl,--version-script=${CMAKE_CURRENT_BINARY_DIR}/dobby.map.txt")
 if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   string(APPEND _dobby_link_flags " -Wl,-s")
 endif()
 set_target_properties(dobby
   PROPERTIES
   LINK_FLAGS "${_dobby_link_flags}"
-  COMPILE_FLAGS "${compiler_flags}"
+  LINK_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/dobby.map.txt"
   )
-
-set_target_properties(dobby_static
-  PROPERTIES
-  COMPILE_FLAGS "${compiler_flags}"
-  )
-
-target_compile_definitions(dobby PRIVATE
-  "COMPILE_DEFINITIONS ${compile_definitions}"
-  )
-target_compile_definitions(dobby_static PRIVATE
-  "COMPILE_DEFINITIONS ${compile_definitions}"
-  )
-
-# ---
-
-if (SYSTEM.Android)
-  target_link_libraries(dobby log)
-endif ()
-
-# ---
-
-if (DOBBY_BUILD_EXAMPLE)
-  add_subdirectory(examples)
-endif ()
-
-if (DOBBY_BUILD_TEST)
-  add_subdirectory(tests)
-endif ()

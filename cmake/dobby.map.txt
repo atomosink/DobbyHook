@@ -2,8 +2,7 @@
   global:
     # Public C API surface (dobby.h)
     Dobby*;
-    dobby_enable_near_branch_trampoline;
-    dobby_disable_near_branch_trampoline;
+    @near_branch_exports@
 
   local:
     # Hide everything else: bundled xDL internals, Dobby-internal

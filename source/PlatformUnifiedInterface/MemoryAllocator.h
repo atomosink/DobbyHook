@@ -50,6 +50,10 @@ struct MemoryArena : MemRange {
   MemBlock *takeFreeBlock(size_t size);
 
   virtual MemBlock *allocMemBlock(size_t size);
+  // bump-allocate from the unused tail, ignoring the free-list. The near
+  // allocator needs this: a recycled block can sit anywhere in the arena,
+  // outside the ±128MB window the entry `b` patch has to reach.
+  MemBlock *bumpAllocMemBlock(size_t size);
   void freeMemBlock(MemBlock *block);
 };
 
@@ -114,18 +118,23 @@ public:
   static MemoryAllocator *SharedAllocator();
 
 public:
+  // nullptr when the arena mmap / permission change failed
   CodeMemoryArena *allocateCodeMemoryArena(uint32_t size);
   // Callers own the returned CodeMemBlock structs: after retiring the block
   // via deallocateExecBlock they may delete the struct. The allocator only
-  // tracks the address range for delayed reuse.
+  // tracks the address range for delayed reuse. nullptr on allocation failure
+  // (callers must report DOBBY_ERR_MEMORY, never abort the host process).
   CodeMemBlock *allocateExecBlock(uint32_t size);
   // retire a code block for delayed reuse (only addr/size are captured; the
   // caller may free its descriptor right after). The exec memory must not be
   // touched until it is handed out again. Safe under the Interceptor lock.
   void deallocateExecBlock(CodeMemBlock *block);
+  // raw-pointer forms: the block descriptor is released here, nullptr on failure
   uint8_t *allocateExecMemory(uint32_t size);
   uint8_t *allocateExecMemory(uint8_t *buffer, uint32_t buffer_size);
 
+  // data side mirrors the exec contract: RW arenas, nullptr when the mmap /
+  // permission change failed (callers must not dereference the result blindly)
   DataMemoryArena *allocateDataMemoryArena(uint32_t size);
   DataMemBlock *allocateDataBlock(uint32_t size);
   uint8_t *allocateDataMemory(uint32_t size);

@@ -34,6 +34,10 @@ __attribute__((constructor)) static void ctor() {
 #endif
 }
 
+PUBLIC const char *DobbyGetVersion(void) {
+  return DOBBY_BUILD_VERSION;
+}
+
 // restore a hooked address to its original instructions, retiring the chain
 // layer gate blocks and the relocated code block (delayed reclamation), and
 // freeing the chain links and the entry itself
@@ -124,6 +128,29 @@ PUBLIC int DobbyDestroy(void *address) {
   }
 
   return DOBBY_ERR_NOT_HOOKED;
+}
+
+PUBLIC int DobbyQueryEntryState(void *address, dobby_entry_state_t *state) {
+  if (address == nullptr || state == nullptr)
+    return -1;
+  memset(state, 0, sizeof(*state));
+
+  Interceptor::ScopedLock hook_lock;
+  auto *entry = Interceptor::SharedInstance()->find((addr_t)address);
+  if (entry == nullptr)
+    return 0; // not hooked: hooked = 0, everything else zero
+
+  state->hooked = 1;
+  state->origin_func = (dobby_func_ptr_t)entry->relocated_addr;
+  if (entry->type == kFunctionInlineHook) {
+    state->chain_mode = entry->chain_mode ? 1 : 0;
+    state->layer_count = (uint32_t)entry->replace_chain.size();
+    if (entry->replace_chain.size() > 0) {
+      state->head_replace = entry->replace_chain.back()->replace_func;
+      state->head_handle = (dobby_hook_handle_t)entry->replace_chain.back();
+    }
+  }
+  return 0;
 }
 
 PUBLIC int DobbyIsHooked(void *address) {

@@ -32,6 +32,12 @@ MemBlock *MemoryArena::allocMemBlock(size_t size) {
   if (block)
     return block;
 
+  return bumpAllocMemBlock(size);
+}
+
+MemBlock *MemoryArena::bumpAllocMemBlock(size_t size) {
+  size = ALIGN_CEIL(size, 8);
+
   // insufficient memory
   if (this->end - this->cursor_addr < size) {
     return nullptr;
@@ -90,10 +96,21 @@ MemoryAllocator *MemoryAllocator::SharedAllocator() {
 }
 
 CodeMemoryArena *MemoryAllocator::allocateCodeMemoryArena(uint32_t size) {
-  CHECK_EQ(size % OSMemory::PageSize(), 0);
-  uint32_t arena_size = size;
+  // round up instead of asserting: this runs inside the host process, and an
+  // unaligned request from any caller must not take it down
+  uint32_t arena_size = ALIGN_CEIL(size, (uint32_t)OSMemory::PageSize());
   auto arena_addr = OSMemory::Allocate(arena_size, kNoAccess);
-  OSMemory::SetPermission(arena_addr, arena_size, kReadExecute);
+  // mmap can fail (address space exhausted). Without this check the arena is
+  // registered at address 0 and every block carved out of it is patched to 0.
+  if (arena_addr == nullptr) {
+    PLOGE.printf("[memory allocator] mmap exec arena (%u bytes) failed", arena_size);
+    return nullptr;
+  }
+  if (!OSMemory::SetPermission(arena_addr, arena_size, kReadExecute)) {
+    PLOGE.printf("[memory allocator] exec arena (%u bytes) not made RX", arena_size);
+    OSMemory::Free(arena_addr, arena_size);
+    return nullptr;
+  }
 
   auto result = new CodeMemoryArena((addr_t)arena_addr, (size_t)arena_size);
   code_arenas.push_back(result);
@@ -127,8 +144,14 @@ CodeMemBlock *MemoryAllocator::allocateExecBlock(uint32_t size) {
     // allocate new arena
     auto arena_size = ALIGN_CEIL(size, OSMemory::PageSize());
     auto arena = allocateCodeMemoryArena(arena_size);
+    // report the failure instead of aborting: this library runs inside someone
+    // else's process, so an exhausted address space must surface as a hook
+    // error (DOBBY_ERR_MEMORY), not as a SIGABRT of the host app
+    if (arena == nullptr)
+      return nullptr;
     block = arena->allocMemBlock(size);
-    CHECK_NOT_NULL(block);
+    if (block == nullptr)
+      return nullptr;
   }
 
   PLOGD.printf("[memory allocator] allocate exec memory at: %p, size: %p", block->addr, block->size);
@@ -137,29 +160,44 @@ CodeMemBlock *MemoryAllocator::allocateExecBlock(uint32_t size) {
 
 uint8_t *MemoryAllocator::allocateExecMemory(uint32_t size) {
   auto block = allocateExecBlock(size);
-  return (uint8_t *)block->addr;
+  if (block == nullptr)
+    return nullptr;
+  auto addr = block->addr;
+  delete block;
+  return (uint8_t *)addr;
 }
 uint8_t *MemoryAllocator::allocateExecMemory(uint8_t *buffer, uint32_t buffer_size) {
   auto mem = allocateExecMemory(buffer_size);
-  auto ret = DobbyCodePatch(mem, buffer, buffer_size);
-  CHECK_EQ(ret, 0);
+  if (mem == nullptr)
+    return nullptr;
+  if (DobbyCodePatch(mem, buffer, buffer_size) == -1) {
+    CodeMemBlock block((addr_t)mem, buffer_size);
+    deallocateExecBlock(&block);
+    return nullptr;
+  }
   return mem;
 }
 
 DataMemoryArena *MemoryAllocator::allocateDataMemoryArena(uint32_t size) {
-  DataMemoryArena *result = nullptr;
-
   uint32_t buffer_size = ALIGN_CEIL(size, OSMemory::PageSize());
   void *buffer = OSMemory::Allocate(buffer_size, kNoAccess);
-  OSMemory::SetPermission(buffer, buffer_size, kReadWrite);
+  if (buffer == nullptr) {
+    PLOGE.printf("[memory allocator] mmap data arena (%u bytes) failed", buffer_size);
+    return nullptr;
+  }
+  if (!OSMemory::SetPermission(buffer, buffer_size, kReadWrite)) {
+    PLOGE.printf("[memory allocator] data arena (%u bytes) not made RW", buffer_size);
+    OSMemory::Free(buffer, buffer_size);
+    return nullptr;
+  }
 
-  result = new DataMemoryArena((addr_t)buffer, (size_t)buffer_size);
+  auto result = new DataMemoryArena((addr_t)buffer, (size_t)buffer_size);
   data_arenas.push_back(result);
   return result;
 }
 
 DataMemBlock *MemoryAllocator::allocateDataBlock(uint32_t size) {
-  CodeMemBlock *block = nullptr;
+  DataMemBlock *block = nullptr;
   for (auto iter = data_arenas.begin(); iter != data_arenas.end(); iter++) {
     auto arena = static_cast<DataMemoryArena *>(*iter);
     block = arena->allocMemBlock(size);
@@ -167,10 +205,14 @@ DataMemBlock *MemoryAllocator::allocateDataBlock(uint32_t size) {
       break;
   }
   if (!block) {
-    // allocate new arena
-    auto arena = allocateCodeMemoryArena(size);
+    // a DATA arena: the old fallback carved the block out of a freshly
+    // mprotected r-x code arena, so the first write to it faulted
+    auto arena = allocateDataMemoryArena(ALIGN_CEIL(size, OSMemory::PageSize()));
+    if (arena == nullptr)
+      return nullptr;
     block = arena->allocMemBlock(size);
-    CHECK_NOT_NULL(block);
+    if (block == nullptr)
+      return nullptr;
   }
 
   PLOGD.printf("[memory allocator] allocate data memory at: %p, size: %p", block->addr, block->size);
@@ -179,11 +221,17 @@ DataMemBlock *MemoryAllocator::allocateDataBlock(uint32_t size) {
 
 uint8_t *MemoryAllocator::allocateDataMemory(uint32_t size) {
   auto block = allocateDataBlock(size);
-  return (uint8_t *)block->addr;
+  if (block == nullptr)
+    return nullptr;
+  auto addr = block->addr;
+  delete block;
+  return (uint8_t *)addr;
 }
 
 uint8_t *MemoryAllocator::allocateDataMemory(uint8_t *buffer, uint32_t buffer_size) {
   auto mem = allocateDataMemory(buffer_size);
+  if (mem == nullptr)
+    return nullptr;
   memcpy(mem, buffer, buffer_size);
   return mem;
 }

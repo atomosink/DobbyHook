@@ -13,6 +13,7 @@ public:
 
 private:
   static NearMemoryAllocator *shared_allocator;
+  static void initInstance();
 
 public:
   static NearMemoryAllocator *SharedAllocator();

@@ -142,12 +142,16 @@ static int InstallHookEx(addr_t hook_addr, dobby_func_ptr_t replace_func, dobby_
   if (entry) {
     if (entry->type != kFunctionInlineHook) {
       PLOGE.printf("%p already been instrumented, can't chain a hook.", (void *)lookup_addr);
+      // documented contract: every call against a valid address is recorded,
+      // including the ones rejected before any patch is attempted
+      dobby::OperationLogger::Record(kDobbyOpHook, (void *)lookup_addr, replace_func, 0, 0, DOBBY_ERR_CONFLICT);
       return DOBBY_ERR_CONFLICT;
     }
     // dedupe: the same replace function can't hook the same address twice
     for (auto *link : entry->replace_chain) {
       if (!link->removed && link->replace_func == replace_func) {
         PLOGE.printf("%p already hooked by the same replace function", (void *)lookup_addr);
+        dobby::OperationLogger::Record(kDobbyOpHook, (void *)lookup_addr, replace_func, 0, 0, DOBBY_ERR_DUPLICATE);
         return DOBBY_ERR_DUPLICATE;
       }
     }

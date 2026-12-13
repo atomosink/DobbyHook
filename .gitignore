@@ -1,6 +1,5 @@
 # Local backups and build output
 _backup/
-tests/
 build/
 build-*/
 cmake-build-*/

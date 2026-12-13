@@ -39,6 +39,7 @@ PUBLIC int DobbyInstrumentEx(void *address, dobby_instrument_callback_t pre_hand
       PLOGE.printf("%p already inline-hooked, can't instrument.", (void *)lookup_addr);
     else
       PLOGE.printf("%p already been instrumented.", (void *)lookup_addr);
+    dobby::OperationLogger::Record(kDobbyOpInstrument, (void *)lookup_addr, 0, 0, 0, DOBBY_ERR_CONFLICT);
     return DOBBY_ERR_CONFLICT;
   }
 

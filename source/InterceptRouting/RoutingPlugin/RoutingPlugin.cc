@@ -9,3 +9,12 @@ void RoutingPluginManager::registerPlugin(const char *name, RoutingPluginInterfa
 
   RoutingPluginManager::plugins.push_back(plugin);
 }
+
+void RoutingPluginManager::unregisterPlugin(RoutingPluginInterface *plugin) {
+  for (auto iter = RoutingPluginManager::plugins.begin(); iter != RoutingPluginManager::plugins.end(); iter++) {
+    if (*iter == plugin) {
+      RoutingPluginManager::plugins.erase(iter);
+      return;
+    }
+  }
+}

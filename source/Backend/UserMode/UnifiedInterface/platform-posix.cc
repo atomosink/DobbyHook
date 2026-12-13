@@ -140,6 +140,43 @@ bool OSMemory::SetPermission(void *address, size_t size, MemoryPermission access
   return ret == 0;
 }
 
+bool OSMemory::QueryProt(void *address, int *prot) {
+  if (prot != nullptr)
+    *prot = 0;
+
+  FILE *fp = fopen("/proc/self/maps", "r");
+  if (fp == nullptr)
+    return false;
+
+  uintptr_t target = (uintptr_t)address;
+  bool found = false;
+  char line[1024];
+  while (fgets(line, sizeof(line), fp)) {
+    unsigned long begin = 0, end = 0;
+    char perms[5] = {'\0'};
+    // address           perms offset  dev   inode   pathname
+    // 08048000-08056000 r-xp 00000000 03:0c 64593   /usr/sbin/gpm
+    if (sscanf(line, "%lx-%lx %4s", &begin, &end, perms) != 3)
+      continue;
+    if (target < (uintptr_t)begin || target >= (uintptr_t)end)
+      continue;
+
+    int bits = 0;
+    if (perms[0] == 'r')
+      bits |= PROT_READ;
+    if (perms[1] == 'w')
+      bits |= PROT_WRITE;
+    if (perms[2] == 'x')
+      bits |= PROT_EXEC;
+    if (prot != nullptr)
+      *prot = bits;
+    found = true;
+    break;
+  }
+  fclose(fp);
+  return found;
+}
+
 void OSPrint::Print(const char *format, ...) {
   va_list args;
   va_start(args, format);

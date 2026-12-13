@@ -6,6 +6,9 @@
 
 class RoutingPluginInterface {
 public:
+  // plugins are owned and deleted through this base pointer (see the registry)
+  virtual ~RoutingPluginInterface() = default;
+
   // @Return: if false will continue to iter next plugin
   virtual bool Prepare(InterceptRouting *routing) = 0;
 
@@ -22,6 +25,8 @@ private:
 class RoutingPluginManager {
 public:
   static void registerPlugin(const char *name, RoutingPluginInterface *plugin);
+  // drop a plugin from the registry (the caller owns and deletes it)
+  static void unregisterPlugin(RoutingPluginInterface *plugin);
 
 public:
   static dobby::vector<RoutingPluginInterface *> plugins;

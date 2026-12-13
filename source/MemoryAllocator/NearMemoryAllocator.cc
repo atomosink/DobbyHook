@@ -1,5 +1,7 @@
 #include "NearMemoryAllocator.h"
 
+#include <pthread.h>
+
 #include "dobby/dobby_internal.h"
 
 #include "PlatformUtil/ProcessRuntimeUtility.h"
@@ -13,10 +15,17 @@ using namespace dobby;
 #define max(a, b) (((a) > (b)) ? (a) : (b))
 
 NearMemoryAllocator *NearMemoryAllocator::shared_allocator = nullptr;
+static pthread_once_t near_allocator_once_ = PTHREAD_ONCE_INIT;
+
+void NearMemoryAllocator::initInstance() {
+  NearMemoryAllocator::shared_allocator = new NearMemoryAllocator();
+}
+
 NearMemoryAllocator *NearMemoryAllocator::SharedAllocator() {
-  if (NearMemoryAllocator::shared_allocator == nullptr) {
-    NearMemoryAllocator::shared_allocator = new NearMemoryAllocator();
-  }
+  // pthread_once so a concurrent first call can never double-new the singleton:
+  // two racing allocators would each register their own arenas and hand out
+  // overlapping near blocks
+  pthread_once(&near_allocator_once_, NearMemoryAllocator::initInstance);
   return NearMemoryAllocator::shared_allocator;
 }
 
@@ -99,12 +108,17 @@ MemBlock *NearMemoryAllocator::allocateNearBlockFromDefaultAllocator(uint32_t si
   if (!unused_mem)
     return nullptr;
 
-  // skip placeholder block
-  // FIXME: allocate the placeholder but mark it as freed
+  // skip the gap between the arena cursor and the near window. Both the
+  // placeholder and the block itself must bump-allocate: a recycled free block
+  // can live anywhere in the arena (outside the search window), and a zero-size
+  // placeholder would pop an arbitrary free block off the list and shrink it to
+  // 0, losing that range for good.
+  // FIXME: return the placeholder to the free-list instead of burning it
   auto placeholder_block_size = unused_mem - arena->cursor_addr;
-  arena->allocMemBlock(placeholder_block_size);
+  if (placeholder_block_size != 0)
+    arena->bumpAllocMemBlock(placeholder_block_size);
 
-  auto block = arena->allocMemBlock(size);
+  auto block = arena->bumpAllocMemBlock(size);
   return block;
 }
 
@@ -180,12 +194,14 @@ MemBlock *NearMemoryAllocator::allocateNearBlockFromUnusedRegion(uint32_t size, 
 
   auto unused_arena = register_near_arena(unused_arena_addr, unused_arena_size);
 
-  // skip placeholder block
-  // FIXME: allocate the placeholder but mark it as freed
+  // skip the gap between the arena start and the near window (see the default
+  // allocator path: bump-allocate, and never allocate a zero-size placeholder)
+  // FIXME: return the placeholder to the free-list instead of burning it
   auto placeholder_block_size = unused_mem - unused_arena->cursor_addr;
-  unused_arena->allocMemBlock(placeholder_block_size);
+  if (placeholder_block_size != 0)
+    unused_arena->bumpAllocMemBlock(placeholder_block_size);
 
-  auto block = unused_arena->allocMemBlock(size);
+  auto block = unused_arena->bumpAllocMemBlock(size);
   return block;
 }
 
@@ -214,8 +230,16 @@ uint8_t *NearMemoryAllocator::allocateNearExecMemory(uint32_t size, addr_t pos, 
 uint8_t *NearMemoryAllocator::allocateNearExecMemory(uint8_t *buffer, uint32_t buffer_size, addr_t pos,
                                                      size_t search_range) {
   auto mem = allocateNearExecMemory(buffer_size, pos, search_range);
-  auto ret = DobbyCodePatch(mem, buffer, buffer_size);
-  CHECK_EQ(ret, 0);
+  // no near block available (or the patch failed): report it to the caller,
+  // which turns it into DOBBY_ERR_MEMORY. Patching through a null pointer or
+  // aborting here would take the host process down with it.
+  if (mem == nullptr)
+    return nullptr;
+  if (DobbyCodePatch(mem, buffer, buffer_size) == -1) {
+    CodeMemBlock block((addr_t)mem, buffer_size);
+    MemoryAllocator::SharedAllocator()->deallocateExecBlock(&block);
+    return nullptr;
+  }
   return mem;
 }
 
@@ -230,7 +254,11 @@ uint8_t *NearMemoryAllocator::allocateNearDataMemory(uint32_t size, addr_t pos, 
 
 uint8_t *NearMemoryAllocator::allocateNearDataMemory(uint8_t *buffer, uint32_t buffer_size, addr_t pos,
                                                      size_t search_range) {
-  auto mem = allocateNearExecMemory(buffer_size, pos, search_range);
+  // the data variant: allocateNearExecMemory hands out an r-x block, so copying
+  // the buffer into it faulted. A null block must not be copied into either.
+  auto mem = allocateNearDataMemory(buffer_size, pos, search_range);
+  if (mem == nullptr)
+    return nullptr;
   memcpy(mem, buffer, buffer_size);
   return mem;
 }

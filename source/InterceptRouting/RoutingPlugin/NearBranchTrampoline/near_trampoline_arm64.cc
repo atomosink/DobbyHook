@@ -41,8 +41,13 @@ static AssemblyCode *GenerateFastForwardTrampoline(addr_t src, addr_t dst) {
     _ br(TMP_REG_0);
     PLOGD.printf("forward trampoline use  [mov, br]");
 
-    auto tramp_size = turbo_assembler_.GetCodeBuffer()->GetBufferSize();
-    tramp_mem = NearMemoryAllocator::SharedAllocator()->allocateNearExecMemory(tramp_size, src, ARM64_B_XXX_RANGE);
+    // the adrp/add/br block taken above is too small for this form: retire it
+    // before asking for a larger one, otherwise that range is never reusable
+    CodeMemBlock unused((addr_t)tramp_mem, tramp_size);
+    MemoryAllocator::SharedAllocator()->deallocateExecBlock(&unused);
+
+    auto mov_tramp_size = turbo_assembler_.GetCodeBuffer()->GetBufferSize();
+    tramp_mem = NearMemoryAllocator::SharedAllocator()->allocateNearExecMemory(mov_tramp_size, src, ARM64_B_XXX_RANGE);
     if (tramp_mem == nullptr) {
       PLOGE.printf("Can't found near code chunk");
       return nullptr;

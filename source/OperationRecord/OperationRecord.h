@@ -7,9 +7,9 @@
 
 namespace dobby {
 
-// Hook operation audit log: one record per DobbyHook*/DobbyUnhook/DobbyDestroy/
-// DobbyInstrument call against a valid address, kept even after the entry is
-// fully restored. Recording happens inside the interceptor lock (call sites
+// Best-effort event log shared by all addresses. The most recent 512 events
+// survive entry removal until overwritten. One API call may emit multiple events.
+// Recording happens inside the interceptor lock (call sites
 // already hold it); queries only take the log lock and never touch entries, so
 // no lock-order interaction with the interceptor table. Module/symbol names
 // are resolved lazily by the query API (outside the interceptor lock), keeping

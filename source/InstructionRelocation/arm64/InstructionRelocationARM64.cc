@@ -448,6 +448,15 @@ void GenRelocateCode(void *buffer, CodeMemBlock *origin, CodeMemBlock *relocated
 
   relo_relocate(&ctx, branch);
 
+  // FinalizeFromTurboAssembler returns nullptr when exec memory is exhausted;
+  // report an empty relocation so the caller fails with DOBBY_ERR_MEMORY
+  // instead of dereferencing a null descriptor
+  if (ctx.relocated == nullptr) {
+    PLOGE.printf("[insn relocate] failed to realize relocated code");
+    relocated->reset(0, 0);
+    return;
+  }
+
   relocated->reset(ctx.relocated->addr, ctx.relocated->size);
   // ctx.relocated is only a descriptor for the exec block already owned by
   // the allocator; the caller keeps its own CodeMemBlock

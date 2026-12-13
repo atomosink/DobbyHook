@@ -15,6 +15,8 @@ public:
     this->pre_handler = pre_handler;
     this->post_handler = post_handler;
     this->leave_trampoline = nullptr;
+    this->prologue_closure_ = nullptr;
+    this->leave_closure_ = nullptr;
   }
 
   ~InstructionInstrumentRouting() override;
@@ -34,4 +36,8 @@ public:
 
 private:
   void *prologue_dispatch_bridge;
+  // closure trampolines created by BuildRouting; their exec ranges and
+  // descriptors are released when the routing dies (i.e. on DobbyDestroy)
+  ClosureTrampolineEntry *prologue_closure_;
+  ClosureTrampolineEntry *leave_closure_;
 };

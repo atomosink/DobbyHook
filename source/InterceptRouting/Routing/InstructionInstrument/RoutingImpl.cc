@@ -1,6 +1,8 @@
 
 #include "dobby/dobby_internal.h"
 
+#include <initializer_list>
+
 #include "core/assembler/assembler-arm64.h"
 #include "core/codegen/codegen-arm64.h"
 #include "TrampolineBridge/ClosureTrampolineBridge/ClosureTrampoline.h"
@@ -17,6 +19,13 @@
 void InstructionInstrumentRouting::BuildRouting() {
   void *handler = (void *)instrument_routing_dispatch;
   auto closure_trampoline = ClosureTrampoline::CreateClosureTrampoline(entry_, handler);
+  if (closure_trampoline == nullptr) {
+    // leave the trampoline buffer unset so DispatchRouting stops here and the
+    // API reports the memory failure
+    SetLastError(DOBBY_ERR_MEMORY);
+    return;
+  }
+  this->prologue_closure_ = closure_trampoline;
   this->SetTrampolineTarget((addr_t)closure_trampoline->address);
   PLOGD.printf("[closure trampoline] closure trampoline: %p, data: %p", closure_trampoline->address, entry_);
 
@@ -25,6 +34,11 @@ void InstructionInstrumentRouting::BuildRouting() {
   // with x0 = the return value, then returns to the real caller.
   if (post_handler) {
     auto leave_closure = ClosureTrampoline::CreateClosureTrampoline(entry_, (void *)instrument_leave_handler);
+    if (leave_closure == nullptr) {
+      SetLastError(DOBBY_ERR_MEMORY);
+      return;
+    }
+    this->leave_closure_ = leave_closure;
     this->leave_trampoline = leave_closure->address;
     PLOGD.printf("[closure trampoline] leave trampoline: %p", this->leave_trampoline);
   }
@@ -138,10 +152,26 @@ void InstructionInstrumentRouting::RedirectRelocatedRetsToLeave() {
 }
 
 InstructionInstrumentRouting::~InstructionInstrumentRouting() {
+  // deallocateExecBlock only captures addr/size, so the descriptor can be a
+  // stack temporary (heap-allocating one here leaked it on every uninstrument)
   for (auto *stub : leave_stubs_) {
-    MemoryAllocator::SharedAllocator()->deallocateExecBlock(new CodeMemBlock((addr_t)stub, 16));
+    CodeMemBlock block((addr_t)stub, 16);
+    MemoryAllocator::SharedAllocator()->deallocateExecBlock(&block);
   }
   leave_stubs_.clear();
+
+  // the closure trampolines are owned by this routing: retire their exec ranges
+  // (delayed reclamation, the entry patch is already restored by the caller)
+  // and release the descriptors handed out by CreateClosureTrampoline
+  for (auto *closure : {prologue_closure_, leave_closure_}) {
+    if (closure == nullptr)
+      continue;
+    CodeMemBlock block((addr_t)closure->address, closure->size);
+    MemoryAllocator::SharedAllocator()->deallocateExecBlock(&block);
+    delete closure;
+  }
+  prologue_closure_ = nullptr;
+  leave_closure_ = nullptr;
 }
 
 #if 0

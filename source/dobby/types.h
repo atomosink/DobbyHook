@@ -2,7 +2,6 @@
 
 #include <stdint.h>
 
-typedef uintptr_t addr_t;
 typedef unsigned char byte_t;
 typedef unsigned int uint;
 

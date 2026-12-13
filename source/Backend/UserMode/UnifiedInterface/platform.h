@@ -73,6 +73,13 @@ public:
   static bool Release(void *address, size_t size);
 
   static bool SetPermission(void *address, size_t size, MemoryPermission access);
+
+  // exact PROT_* bits of the mapping containing `address`, read from
+  // /proc/self/maps. Returns false when the mapping cannot be found or parsed.
+  // Used to put a page back the way it was after a patch instead of assuming
+  // r-x: a caller patching a writable page through the public DobbyCodePatch
+  // API must not have its write permission dropped.
+  static bool QueryProt(void *address, int *prot);
 };
 
 class OSPrint {

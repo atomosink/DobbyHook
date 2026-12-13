@@ -70,13 +70,23 @@ const dobby::vector<MemRegion> &ProcessRuntimeUtility::GetProcessMemoryLayout() 
     }
 
     MemoryPermission permission;
-    if (permissions[0] == 'r' && permissions[1] == 'w') {
-      permission = MemoryPermission::kReadWrite;
-    } else if (permissions[0] == 'r' && permissions[2] == 'x') {
-      permission = MemoryPermission::kReadExecute;
-    } else if (permissions[0] == 'r' && permissions[1] == 'w' && permissions[2] == 'x') {
+    // decode the three bits independently: testing "rw" before "rwx" made the
+    // rwx branch unreachable (an rwxp region was reported as read-write), and
+    // an r-- region fell through to kNoAccess
+    bool has_r = permissions[0] == 'r';
+    bool has_w = permissions[1] == 'w';
+    bool has_x = permissions[2] == 'x';
+    if (has_r && has_w && has_x) {
       permission = MemoryPermission::kReadWriteExecute;
+    } else if (has_r && has_w) {
+      permission = MemoryPermission::kReadWrite;
+    } else if (has_r && has_x) {
+      permission = MemoryPermission::kReadExecute;
+    } else if (has_r) {
+      permission = MemoryPermission::kRead;
     } else {
+      // ---p and the execute-only forms have no MemoryPermission equivalent;
+      // kNoAccess is the closest and is only consumed as a gap marker here
       permission = MemoryPermission::kNoAccess;
     }
 

@@ -40,6 +40,7 @@ CodeBufferBase *GenerateChainTrampoline(addr_t src, addr_t dst, uint32_t require
   }
   if (buffer->GetBufferSize() > required_size) {
     PLOGE.printf("[chain] trampoline (%zu bytes) exceeds patch slot (%u bytes)", buffer->GetBufferSize(), required_size);
+    delete buffer;
     return nullptr;
   }
   // pad to the exact patch-slot size, so the relocated-code tail jump
@@ -127,10 +128,22 @@ CodeMemBlock *GenerateChainGateBlock(addr_t anchor, addr_t slot_value, addr_t *s
 int PatchChainSlot(addr_t slot_addr, addr_t value) {
   int page_size = (int)sysconf(_SC_PAGESIZE);
   uintptr_t page = ALIGN_FLOOR(slot_addr, page_size);
+  // the slot page is one of ours (an exec arena, r-x), but restore whatever it
+  // actually is rather than assuming, same as DobbyCodePatch
+  int prot = PROT_READ | PROT_EXEC;
+  bool known = OSMemory::QueryProt((void *)page, &prot);
   if (mprotect((void *)page, page_size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
     return -1;
   __atomic_store_n((addr_t *)slot_addr, value, __ATOMIC_RELEASE);
-  mprotect((void *)page, page_size, PROT_READ | PROT_EXEC);
+  if (!known)
+    prot = PROT_READ | PROT_EXEC;
+  // the slot is published either way, so a failed permission restore is
+  // reported (the page would stay writable) but not turned into an error code:
+  // callers would otherwise roll back a chain mutation that already took effect
+  if (mprotect((void *)page, page_size, prot) != 0) {
+    PLOGE.printf("[chain] slot %p published but page %p left RWX: %s", (void *)slot_addr, (void *)page,
+                 strerror(errno));
+  }
   return 0;
 }
 

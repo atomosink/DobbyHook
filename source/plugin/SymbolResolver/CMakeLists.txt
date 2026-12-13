@@ -1,29 +1,14 @@
-set(SOURCE_FILE_LIST)
+add_library(dobby_symbol_resolver_objects OBJECT
+  xdl/xdl.c
+  xdl/xdl_iterate.c
+  xdl/xdl_linker.c
+  xdl/xdl_lzma.c
+  xdl/xdl_util.c
 
-if (NOT DEFINED DOBBY_DIR)
-  message(FATAL_ERROR "DOBBY_DIR must be set!")
-endif ()
+  elf/dobby_symbol_resolver.cc
 
-# xDL: enhanced Android dynamic linker (MIT, vendored under xdl/).
-# Resolves symbols from .dynsym, .symtab and the compressed .symtab inside
-# .gnu_debugdata of stripped system libraries (e.g. libart.so), bypassing the
-# Android 7.0+ linker namespace restrictions.
-set(SOURCE_FILE_LIST ${SOURCE_FILE_LIST}
-  ${CMAKE_CURRENT_SOURCE_DIR}/xdl/xdl.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/xdl/xdl_iterate.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/xdl/xdl_linker.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/xdl/xdl_lzma.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/xdl/xdl_util.c
-
-  ${CMAKE_CURRENT_SOURCE_DIR}/elf/dobby_symbol_resolver.cc
-
-  ${CMAKE_CURRENT_SOURCE_DIR}/dobby_xdl.cc
+  dobby_xdl.cc
   )
-
-add_library(dobby_symbol_resolver
-  ${SOURCE_FILE_LIST}
-  )
-
-include_directories(
-  .
-)
+set_target_properties(dobby_symbol_resolver_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(dobby_symbol_resolver $<TARGET_OBJECTS:dobby_symbol_resolver_objects>)
+target_link_libraries(dobby_symbol_resolver PRIVATE dl)

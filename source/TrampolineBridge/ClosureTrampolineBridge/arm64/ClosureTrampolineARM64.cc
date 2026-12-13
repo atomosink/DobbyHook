@@ -16,6 +16,12 @@ using namespace dobby::arm64;
 
 // use assembler and codegen modules instead of template_code
 ClosureTrampolineEntry *ClosureTrampoline::CreateClosureTrampoline(void *carry_data, void *carry_handler) {
+  auto bridge = get_closure_bridge();
+  if (bridge == nullptr) {
+    PLOGE.printf("[closure trampoline] closure bridge unavailable");
+    return nullptr;
+  }
+
   ClosureTrampolineEntry *tramp_entry = nullptr;
   tramp_entry = new ClosureTrampolineEntry;
 
@@ -50,9 +56,14 @@ ClosureTrampolineEntry *ClosureTrampoline::CreateClosureTrampoline(void *carry_d
   _ PseudoBind(&entry_label);
   _ EmitInt64((uint64_t)tramp_entry);
   _ PseudoBind(&forward_bridge_label);
-  _ EmitInt64((uint64_t)get_closure_bridge());
+  _ EmitInt64((uint64_t)bridge);
 
   auto closure_tramp = AssemblyCodeBuilder::FinalizeFromTurboAssembler(static_cast<AssemblerBase *>(&turbo_assembler_));
+  if (closure_tramp == nullptr) {
+    PLOGE.printf("[closure trampoline] failed to allocate closure trampoline");
+    delete tramp_entry;
+    return nullptr;
+  }
 
   tramp_entry->address = (void *)closure_tramp->addr;
   tramp_entry->size = closure_tramp->size;

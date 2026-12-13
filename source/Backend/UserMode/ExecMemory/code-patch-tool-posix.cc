@@ -97,6 +97,17 @@ int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) {
   uintptr_t patch_page = ALIGN_FLOOR(start, page_size);
   uintptr_t patch_end_page = ALIGN_FLOOR(start + buffer_size - 1, page_size);
 
+  // original protections, captured before the pages are made writable. A patch
+  // may land on a page the owner still needs writable (a data-resident
+  // trampoline, a GOT page) or non-executable; restoring a hardcoded r-x would
+  // silently take PROT_WRITE away and fault the owner's next store.
+  int page_prot = PROT_READ | PROT_EXEC;
+  bool page_known = OSMemory::QueryProt((void *)patch_page, &page_prot);
+  int end_page_prot = PROT_READ | PROT_EXEC;
+  bool end_page_known = true;
+  if (patch_page != patch_end_page)
+    end_page_known = OSMemory::QueryProt((void *)patch_end_page, &end_page_prot);
+
   // change page permission as rwx
   if (mprotect((void *)patch_page, page_size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
     PLOGE.printf("DobbyCodePatch: mprotect(+w) failed on %p: %s", (void *)patch_page, strerror(errno));
@@ -105,6 +116,7 @@ int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) {
   if (patch_page != patch_end_page &&
       mprotect((void *)patch_end_page, page_size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
     PLOGE.printf("DobbyCodePatch: mprotect(+w) failed on %p: %s", (void *)patch_end_page, strerror(errno));
+    mprotect((void *)patch_page, page_size, page_prot);
     return -1;
   }
 
@@ -119,10 +131,23 @@ int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) {
   }
   g_patch_sig_jbuf = nullptr;
 
-  // restore page permission
-  mprotect((void *)patch_page, page_size, PROT_READ | PROT_EXEC);
-  if (patch_page != patch_end_page) {
-    mprotect((void *)patch_end_page, page_size, PROT_READ | PROT_EXEC);
+  // restore page permission. The bytes are already published, so a failed
+  // restore is reported (the page would stay writable) rather than returned as
+  // a patch error, which would make callers roll back an applied patch.
+  if (!page_known) {
+    PLOGE.printf("DobbyCodePatch: %p protection unknown, restored as r-x", (void *)patch_page);
+    page_prot = PROT_READ | PROT_EXEC;
+  }
+  if (!end_page_known) {
+    PLOGE.printf("DobbyCodePatch: %p protection unknown, restored as r-x", (void *)patch_end_page);
+    end_page_prot = PROT_READ | PROT_EXEC;
+  }
+  if (mprotect((void *)patch_page, page_size, page_prot) != 0) {
+    PLOGE.printf("DobbyCodePatch: restore failed on %p: %s", (void *)patch_page, strerror(errno));
+  }
+  if (patch_page != patch_end_page &&
+      mprotect((void *)patch_end_page, page_size, end_page_prot) != 0) {
+    PLOGE.printf("DobbyCodePatch: restore failed on %p: %s", (void *)patch_end_page, strerror(errno));
   }
 
   addr_t clear_start_ = (addr_t)address;

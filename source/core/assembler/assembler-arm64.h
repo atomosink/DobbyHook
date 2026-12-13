@@ -10,8 +10,6 @@
 
 #include "InstructionRelocation/arm64/inst_decode_encode_kit.h"
 
-#define ARM64_TMP_REG_NDX_0 17
-
 static inline uint16_t Low16Bits(uint32_t value) {
   return static_cast<uint16_t>(value & 0xffff);
 }

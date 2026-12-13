@@ -147,7 +147,14 @@ asm_func_t get_closure_bridge() {
   _ ret(); // AKA br x30
 
   auto code = AssemblyCodeBuilder::FinalizeFromTurboAssembler(&turbo_assembler_);
+  if (code == nullptr) {
+    PLOGE.printf("[closure bridge] failed to allocate closure bridge");
+    return nullptr;
+  }
   closure_bridge = (asm_func_t)code->addr;
+  // the bridge lives for the process lifetime, so its exec range is never
+  // retired; only the descriptor is released here
+  delete code;
 
   PLOGD.printf("[closure bridge] closure bridge at %p", closure_bridge);
   return closure_bridge;
